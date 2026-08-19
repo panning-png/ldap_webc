@@ -1,0 +1,988 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LDAP 目录监控 · 192.168.204.166</title>
+<style>
+/* ============ 调色板槽位(dataviz 参考实例) ============ */
+.viz-root {
+  color-scheme: light;
+  --surface-1: #fcfcfb;
+  --page: #f9f9f7;
+  --ink-1: #0b0b0b;
+  --ink-2: #52514e;
+  --muted: #898781;
+  --grid: #e1e0d9;
+  --baseline: #c3c2b7;
+  --border: rgba(11,11,11,0.10);
+  --series-1: #2a78d6;   /* 蓝 */
+  --series-2: #eb6834;   /* 橙 */
+  --series-3: #1baf7a;   /* 青 */
+  --de-emph: #898781;
+  --accent: #2a78d6;
+  --good: #0ca30c;
+  --warning: #fab219;
+  --serious: #ec835a;
+  --critical: #d03b3b;
+  --good-text: #006300;
+  --track-1: #cde2fb;    /* 蓝 100(仪表轨道) */
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --surface-1: #1a1a19; --page: #0d0d0d;
+    --ink-1: #ffffff; --ink-2: #c3c2b7; --muted: #898781;
+    --grid: #2c2c2a; --baseline: #383835;
+    --border: rgba(255,255,255,0.10);
+    --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70;
+    --accent: #3987e5;
+    --good-text: #0ca30c;
+    --track-1: #184f95;
+  }
+}
+:root[data-theme="dark"] .viz-root {
+  color-scheme: dark;
+  --surface-1: #1a1a19; --page: #0d0d0d;
+  --ink-1: #ffffff; --ink-2: #c3c2b7; --muted: #898781;
+  --grid: #2c2c2a; --baseline: #383835;
+  --border: rgba(255,255,255,0.10);
+  --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70;
+  --accent: #3987e5;
+  --good-text: #0ca30c;
+  --track-1: #184f95;
+}
+
+/* ============ 基础 ============ */
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink-1);
+  font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+}
+header {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 20px 28px 8px;
+}
+h1 { font-size: 20px; margin: 0; font-weight: 600; }
+h2 { font-size: 13px; font-weight: 600; margin: 0 0 12px; color: var(--ink-2); letter-spacing: .02em; }
+.sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+.sub .state { color: var(--good-text); }
+.sub .state.err { color: var(--critical); }
+button, select {
+  font: inherit; color: var(--ink-1);
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 6px; padding: 5px 12px; cursor: pointer;
+}
+button:hover { border-color: var(--baseline); }
+
+/* 滤镜行:单行、位于图表之上 */
+.filters {
+  display: flex; gap: 16px; align-items: center;
+  padding: 6px 28px 14px;
+}
+.filters label { color: var(--muted); font-size: 12px; display: flex; gap: 6px; align-items: center; }
+
+/* KPI 行 */
+.kpi { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 12px; padding: 0 28px 16px; }
+.kpi .tile {
+  background: var(--surface-1); border: 1px solid var(--border);
+  border-radius: 8px; padding: 12px 14px 10px;
+}
+.kpi .label { color: var(--muted); font-size: 12px; }
+.kpi .value { font-size: 26px; font-weight: 600; margin-top: 2px; }
+.kpi .delta { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.kpi .spark { float: right; margin-top: -6px; }
+
+/* 图表网格 */
+.grid {
+  display: grid; gap: 12px; padding: 0 28px 16px;
+  grid-template-columns: 1.2fr 1fr 1fr;
+}
+.card {
+  background: var(--surface-1); border: 1px solid var(--border);
+  border-radius: 8px; padding: 16px;
+  min-width: 0;
+}
+.card.wide { grid-column: 1 / -1; }
+.grid > .card:nth-child(1) { grid-column: span 1; }
+.tree-card { grid-column: span 2; }
+
+/* 图表容器(高度含坐标轴带,不留内滚) */
+.chart { position: relative; }
+.chart svg { display: block; }
+.legend-row { display: flex; gap: 14px; margin-bottom: 8px; flex-wrap: wrap; }
+.legend-row .item { display: flex; gap: 6px; align-items: center; color: var(--ink-2); font-size: 12px; }
+.swatch { width: 10px; height: 10px; border-radius: 2px; flex: none; }
+.chart .tick { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.chart .axis { stroke: var(--baseline); stroke-width: 1; }
+.chart .gridline { stroke: var(--grid); stroke-width: 1; }
+.chart .lbl { fill: var(--ink-1); font-size: 11px; }
+.chart .cat { fill: var(--ink-2); font-size: 12px; }
+.bar-hit { cursor: default; outline: none; }
+.bar-hit:hover .bar, .bar-hit:focus .bar { opacity: .82; }
+
+/* 目录树 */
+#tree { font-size: 13px; }
+.tree-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 3px 6px; border-radius: 4px;
+}
+.tree-row:hover { background: var(--grid); }
+.tree-row .dot { width: 8px; height: 8px; border-radius: 2px; flex: none; }
+.tree-row .name { color: var(--ink-1); }
+.tree-row .name.mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+.tree-row .meta { color: var(--muted); font-size: 11px; }
+.tree-row .badge {
+  display: inline-flex; gap: 4px; align-items: center;
+  font-size: 11px; padding: 0 6px; border-radius: 10px;
+}
+.badge.good   { color: var(--good-text); background: color-mix(in srgb, var(--good) 14%, transparent); }
+.badge.warning{ color: #8a5a00; background: color-mix(in srgb, var(--warning) 22%, transparent); }
+.badge.serious{ color: #8a3c15; background: color-mix(in srgb, var(--serious) 20%, transparent); }
+.badge.critical { color: var(--critical); background: color-mix(in srgb, var(--critical) 14%, transparent); }
+:root[data-theme="dark"] .viz-root .badge.warning { color: #ffd27a; }
+:root[data-theme="dark"] .viz-root .badge.serious { color: #ffa97e; }
+.tree-children { margin-left: 18px; border-left: 1px solid var(--grid); padding-left: 8px; }
+
+/* 状态卡 */
+.facts { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; font-size: 13px; }
+.facts .k { color: var(--muted); }
+.facts .v { color: var(--ink-1); overflow-wrap: anywhere; }
+.facts .v.mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+/* 证书查询输入行 */
+.cert-query { display: flex; gap: 8px; margin-bottom: 12px; }
+.cert-query input {
+  flex: 1; min-width: 0; font: inherit;
+  font-family: ui-monospace, Consolas, monospace; font-size: 12px;
+  color: var(--ink-1); background: var(--surface-1);
+  border: 1px solid var(--border); border-radius: 6px; padding: 5px 10px;
+}
+.cert-query input:focus { outline: none; border-color: var(--series-1); }
+.cert-query button.ghost { color: var(--ink-2); }
+.big-chip {
+  display: inline-flex; gap: 8px; align-items: center;
+  font-size: 15px; font-weight: 600; margin-bottom: 12px;
+}
+.big-chip.good { color: var(--good-text); }
+.big-chip.warning { color: #8a5a00; }
+.big-chip.serious { color: #8a3c15; }
+.big-chip.critical { color: var(--critical); }
+:root[data-theme="dark"] .viz-root .big-chip.warning { color: #ffd27a; }
+:root[data-theme="dark"] .viz-root .big-chip.serious { color: #ffa97e; }
+.ca-detail-tiles { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+
+/* 证书详情弹窗 */
+dialog {
+  border: 1px solid var(--border); border-radius: 10px;
+  background: var(--surface-1); color: var(--ink-1);
+  padding: 0; max-width: 660px; width: calc(100vw - 48px);
+}
+dialog::backdrop { background: rgba(0, 0, 0, .45); }
+.cert-dlg { padding: 20px 24px; max-height: calc(100vh - 80px); overflow: auto; }
+.cert-dlg h3 { margin: 0; font-size: 16px; font-weight: 600; }
+.cert-dlg .sec { margin-top: 16px; }
+.cert-dlg .sec-title { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+.cert-dlg .grid2 { display: grid; grid-template-columns: auto 1fr; gap: 5px 14px; font-size: 13px; }
+.cert-dlg .grid2 .k { color: var(--muted); }
+.cert-dlg .grid2 .v { color: var(--ink-1); overflow-wrap: anywhere; }
+.cert-dlg .grid2 .v.mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+.ku-chip {
+  display: inline-block; border: 1px solid var(--border); border-radius: 10px;
+  padding: 1px 9px; font-size: 12px; margin: 0 6px 6px 0; color: var(--ink-2);
+}
+.cert-dl {
+  display: inline-flex; align-items: center;
+  border: 1px solid var(--border); border-radius: 6px; padding: 5px 12px;
+  color: var(--ink-1); text-decoration: none; font-size: 14px;
+}
+.cert-dl:hover { border-color: var(--baseline); }
+
+/* 表视图 */
+.table-view { margin: 0 28px 28px; }
+.table-view summary { cursor: pointer; font-weight: 600; color: var(--ink-2); padding: 4px 0; }
+table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 12px; }
+th, td { text-align: left; padding: 5px 10px; border-bottom: 1px solid var(--grid); }
+th { color: var(--muted); font-weight: 500; }
+td.num { font-variant-numeric: tabular-nums; }
+td.dn { font-family: ui-monospace, Consolas, monospace; font-size: 11px; overflow-wrap: anywhere; }
+
+/* 悬浮提示 */
+#tooltip {
+  position: fixed; z-index: 50; pointer-events: none;
+  background: var(--ink-1); color: var(--surface-1);
+  border-radius: 6px; padding: 6px 10px; font-size: 12px;
+  max-width: 420px; box-shadow: 0 2px 12px rgba(0,0,0,.25);
+}
+#tooltip .tv { font-weight: 600; }
+#tooltip .tl { opacity: .8; }
+
+main.loading, .grid.loading, section.loading, #cert-status.loading { opacity: .6; transition: opacity .15s; }
+@media (max-width: 980px) {
+  .grid { grid-template-columns: 1fr; }
+  .kpi { grid-template-columns: repeat(3, 1fr); }
+  .tree-card { grid-column: span 1; }
+}
+</style>
+</head>
+<body class="viz-root" data-palette="#2a78d6,#eb6834,#1baf7a">
+<header>
+  <div>
+    <h1>LDAP 目录监控</h1>
+    <div class="sub"><span id="target"></span> · <span id="conn-state">连接中…</span></div>
+  </div>
+  <div style="display:flex;gap:8px">
+    <button id="refresh-btn">立即刷新</button>
+    <button id="theme-btn" title="切换明暗主题">暗色</button>
+  </div>
+</header>
+
+<section class="kpi" id="kpi-row"></section>
+
+<div class="filters">
+  <label>CA 筛选(目录视图)
+    <select id="ca-filter"><option value="">全部</option></select>
+  </label>
+  <label>自动刷新
+    <select id="interval">
+      <option value="0">关闭</option>
+      <option value="5">5 秒</option>
+      <option value="15" selected>15 秒</option>
+      <option value="60">60 秒</option>
+    </select>
+  </label>
+  <span class="sub" id="last-update"></span>
+</div>
+
+<main class="grid">
+  <section class="card" id="card-ca">
+    <h2 id="ca-title">证书发布 · 按 CA</h2>
+    <div class="legend-row" id="ca-legend"></div>
+    <div class="chart" id="ca-chart"></div>
+    <div id="ca-revocation"></div>
+  </section>
+  <section class="card">
+    <h2>条目类型分布</h2>
+    <div class="chart" id="class-chart"></div>
+  </section>
+  <section class="card">
+    <h2>目录操作 · cn=Monitor</h2>
+    <div class="chart" id="ops-chart"></div>
+  </section>
+  <section class="card tree-card">
+    <h2>目录树 (DIT)</h2>
+    <div class="legend-row" id="tree-legend"></div>
+    <div id="tree"></div>
+  </section>
+  <section class="card">
+    <h2>证书状态查询</h2>
+    <div class="cert-query">
+      <input id="cert-serial" type="text" placeholder="输入证书序列号(十六进制)" spellcheck="false" autocomplete="off" aria-label="证书序列号(十六进制)">
+      <button id="cert-query-btn">查询</button>
+      <button id="cert-example-btn" class="ghost" title="填入测试证书序列号并查询">示例</button>
+    </div>
+    <div id="cert-status"></div>
+  </section>
+</main>
+
+<details class="card table-view">
+  <summary>全部条目明细(表视图)</summary>
+  <table id="entries-table">
+    <thead><tr><th>DN</th><th>类型</th><th>创建时间</th><th>证书字节</th></tr></thead>
+    <tbody></tbody>
+  </table>
+</details>
+
+<dialog id="cert-dialog"></dialog>
+<div id="tooltip" role="tooltip" hidden></div>
+
+<script>
+'use strict';
+const $ = s => document.querySelector(s);
+const rootEl = document.documentElement;
+let DATA = null, timer = null, histOps = [], histConn = [], lastOps = 0, lastConn = 0;
+const CATEGORY_COLOR = { 'organizationalUnit': 'var(--series-1)', 'pkiUser': 'var(--series-2)',
+  'cRLDistributionPoint': 'var(--series-3)', 'directoryRoot': 'var(--muted)' };
+const CATEGORY_LABEL = { 'organizationalUnit': '组织单元', 'pkiUser': '证书持有者',
+  'cRLDistributionPoint': '吊销列表', 'directoryRoot': '目录根', 'other': '其他' };
+const CA_SLOT = []; // 按 CA id 排序固定槽位,颜色跟随实体而非排名
+// 序列号规范形:大写 + 补零到偶数位(与后端 _canon_serial 一致)
+const canonSerial = x => { let v = String(x).toUpperCase(); if (v.length % 2) v = '0' + v; return v; };
+
+/* ---------- 通用工具 ---------- */
+const el = (tag, attrs, text) => {
+  const e = document.createElement(tag);
+  for (const k in (attrs || {})) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text;   // 数据一律 textContent
+  return e;
+};
+function fmtNum(n) {
+  if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M';
+  if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K';
+  return String(n);
+}
+function fmtTime(isoStr) {
+  if (!isoStr) return '—';
+  const d = new Date(isoStr);
+  return d.toLocaleString('zh-CN', { hour12: false });
+}
+const tooltip = $('#tooltip');
+function showTip(evt, value, label) {
+  tooltip.textContent = '';
+  const v = el('div', { class: 'tv' }, value);
+  const l = el('div', { class: 'tl' }, label);
+  tooltip.append(v, l);
+  tooltip.hidden = false;
+  const pad = 14;
+  let x = evt.clientX + pad, y = evt.clientY + pad;
+  const r = tooltip.getBoundingClientRect();
+  if (x + r.width > innerWidth - 6) x = evt.clientX - r.width - pad;
+  if (y + r.height > innerHeight - 6) y = evt.clientY - r.height - pad;
+  tooltip.style.left = x + 'px'; tooltip.style.top = y + 'px';
+}
+function hideTip() { tooltip.hidden = true; }
+
+/* ---------- 图表 ---------- */
+function svgWrap(w, h) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  svg.setAttribute('width', '100%'); svg.setAttribute('height', h);
+  return svg;
+}
+function svgEl(tag, attrs, text) {
+  const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const k in (attrs || {})) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+// 横向条形图(名义类别 → 单色;值标签有选择地放)
+function hbarChart(items, { color, labelTop = 3, height } = {}) {
+  const W = 460, rowH = 30, axisBand = 26, padTop = 6;
+  const H = padTop + items.length * rowH + axisBand;
+  const labelW = 128, plotX = labelW + 10, plotW = W - plotX - 46;
+  const max = Math.max(...items.map(d => d.value), 1);
+  const ticks = [0, Math.round(max / 2), max];
+  const svg = svgWrap(W, H);
+  // 竖向网格线(hairline)
+  for (const t of ticks) {
+    const x = plotX + (t / max) * plotW;
+    svg.append(svgEl('line', { x1: x, y1: padTop, x2: x, y2: H - axisBand, class: 'gridline' }));
+    svg.append(svgEl('text', { x, y: H - 8, 'text-anchor': 'middle', class: 'tick' }, String(t)));
+  }
+  svg.append(svgEl('line', { x1: plotX, y1: padTop, x2: plotX, y2: H - axisBand, class: 'axis' }));
+  const sorted = items.map((d, i) => ({ ...d, i })).sort((a, b) => a.value - b.value);
+  sorted.forEach((d, rank) => {
+    const y = padTop + rank * rowH + 8;
+    const bw = Math.max((d.value / max) * plotW, d.value > 0 ? 3 : 0);
+    const x0 = plotX, x1 = plotX + bw;
+    svg.append(svgEl('text', { x: labelW, y: y + 8, 'text-anchor': 'end', class: 'cat' }, d.label));
+    if (bw > 0) {
+      const g = svgEl('g', { class: 'bar-hit', tabindex: '0',
+        'aria-label': d.label + ' ' + d.value });
+      g.append(svgEl('rect', { x: plotX - 2, y: y - 8, width: plotW + 4, height: 26, fill: 'transparent' }));
+      // 细标记 ≤24px、数据端 4px 圆角、基线端直角
+      const r = Math.min(4, bw / 2);
+      const p = svgEl('path', { class: 'bar', fill: color });
+      const dpath = `M ${x0} ${y} L ${x1 - r} ${y} Q ${x1} ${y} ${x1} ${y + r} `
+                  + `L ${x1} ${y + 18 - r} Q ${x1} ${y + 18} ${x1 - r} ${y + 18} L ${x0} ${y + 18} Z`;
+      p.setAttribute('d', dpath);
+      g.append(p);
+      g.addEventListener('pointermove', e => showTip(e, String(d.value), d.label));
+      g.addEventListener('pointerleave', hideTip);
+      g.addEventListener('focus', e => showTip(e, String(d.value), d.label));
+      g.addEventListener('blur', hideTip);
+      svg.append(g);
+    }
+    if (rank >= sorted.length - labelTop && d.value > 0) {
+      svg.append(svgEl('text', { x: x1 + 6, y: y + 13, class: 'lbl' }, String(d.value)));
+    }
+  });
+  return svg;
+}
+// 纵向柱状图(多系列 → 分类色 + 图例 + 值在柱顶)
+function columnChart(series, { height = 240 } = {}) {
+  const W = 400, axisBand = 28, padTop = 26, plotH = height - axisBand - padTop - 8;
+  const max = Math.max(...series.map(s => s.value), 1);
+  const ticks = [0, Math.round(max / 2), max];
+  const svg = svgWrap(W, height);
+  for (const t of ticks) {
+    const y = padTop + plotH - (t / max) * plotH;
+    svg.append(svgEl('line', { x1: 30, y1: y, x2: W - 8, y2: y, class: 'gridline' }));
+    svg.append(svgEl('text', { x: 24, y: y + 4, 'text-anchor': 'end', class: 'tick' }, String(t)));
+  }
+  svg.append(svgEl('line', { x1: 30, y1: padTop, x2: 30, y2: padTop + plotH, class: 'axis' }));
+  const band = (W - 38) / series.length;
+  series.forEach((s, i) => {
+    const cx = 30 + band * (i + .5);
+    const bh = Math.max((s.value / max) * plotH, s.value > 0 ? 3 : 0);
+    const y0 = padTop + plotH - bh;
+    const g = svgEl('g', { class: 'bar-hit', tabindex: '0',
+      'aria-label': s.label + ' ' + s.value });
+    g.append(svgEl('rect', { x: cx - 14, y: padTop - 4, width: 28, height: plotH + 8, fill: 'transparent' }));
+    const r = Math.min(4, bh / 2);
+    const p = svgEl('path', { class: 'bar', fill: s.color });
+    p.setAttribute('d', `M ${cx - 12} ${padTop + plotH} L ${cx - 12} ${y0 + r} `
+      + `Q ${cx - 12} ${y0} ${cx - 12 + r} ${y0} L ${cx + 12 - r} ${y0} `
+      + `Q ${cx + 12} ${y0} ${cx + 12} ${y0 + r} L ${cx + 12} ${padTop + plotH} Z`);
+    g.append(p);
+    g.append(svgEl('text', { x: cx, y: padTop + plotH + 16, 'text-anchor': 'middle', class: 'cat' }, s.label));
+    g.append(svgEl('text', { x: cx, y: y0 - 6, 'text-anchor': 'middle', class: 'lbl' }, String(s.value)));
+    g.addEventListener('pointermove', e => showTip(e, String(s.value) + ' 张', s.label));
+    g.addEventListener('pointerleave', hideTip);
+    g.addEventListener('focus', e => showTip(e, String(s.value) + ' 张', s.label));
+    g.addEventListener('blur', hideTip);
+    svg.append(g);
+  });
+  return svg;
+}
+// 迷你走势线(stat tile 契约:去强调色 + 强调当前点)
+function sparkline(vals, w = 84, h = 26) {
+  const svg = svgWrap(w, h);
+  if (vals.length < 2) return svg;
+  const mn = Math.min(...vals), mx = Math.max(...vals), rng = (mx - mn) || 1;
+  const pts = vals.map((v, i) => `${(i / (vals.length - 1)) * (w - 8) + 4},${h - 6 - ((v - mn) / rng) * (h - 12)}`);
+  svg.append(svgEl('polyline', { points: pts.join(' '), fill: 'none',
+    stroke: 'var(--de-emph)', 'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+  const [lx, ly] = pts[pts.length - 1].split(',');
+  svg.append(svgEl('circle', { cx: lx, cy: ly, r: 5, fill: 'var(--surface-1)' }));
+  svg.append(svgEl('circle', { cx: lx, cy: ly, r: 2.6, fill: 'var(--accent)' }));
+  return svg;
+}
+
+/* ---------- KPI ---------- */
+function renderKPI() {
+  const mon = DATA.monitor;
+  const opsTotal = (mon.ops || []).reduce((a, o) => a + (o.completed || 0), 0);
+  const connCur = mon.connections.current || 0;
+  const bytes = mon.stats.bytes || 0;
+  const cas = DATA.cas;
+  const certsAll = cas.reduce((a, c) => a + c.certs, 0);
+  histOps.push(opsTotal); histConn.push(connCur);
+  if (histOps.length > 12) histOps.shift();
+  if (histConn.length > 12) histConn.shift();
+  const dOps = lastOps ? (opsTotal - lastOps >= 0 ? '+' : '') + (opsTotal - lastOps) : '';
+  const dConn = lastConn ? (connCur - lastConn >= 0 ? '+' : '') + (connCur - lastConn) : '';
+  lastOps = opsTotal; lastConn = connCur;
+
+  const totalEntries = Object.values(DATA.byClass).reduce((a, b) => a + b, 0);
+  const tiles = [
+    { label: '目录条目', value: String(totalEntries), delta: 'base ' + DATA.server.baseDN,
+      spark: null },
+    { label: 'CA 数量', value: String(cas.length), delta: '含证书发布目录', spark: null },
+    { label: '已发布证书', value: String(certsAll), delta: 'userCertificates', spark: null },
+    { label: '当前连接', value: String(connCur),
+      delta: '总计 ' + (mon.connections.total ?? '—') + ' · FD上限 ' + (mon.connections['max file descriptors'] ?? '—'),
+      spark: histConn },
+    { label: '累计操作(完成)', value: fmtNum(opsTotal), delta: '较上次 ' + dOps, spark: histOps },
+    { label: '收发字节', value: fmtNum(bytes), delta: 'PDU ' + fmtNum(mon.stats.pdu || 0), spark: null },
+    { label: '线程 Open/上限', value: (mon.threads.open ?? '—') + ' / ' + (mon.threads.max ?? '—'),
+      delta: 'reading ' + (mon.threads.reading ?? 0) + ' · writing ' + (mon.threads.writing ?? 0), spark: null },
+  ];
+  const row = $('#kpi-row'); row.textContent = '';
+  for (const t of tiles) {
+    const tile = el('div', { class: 'tile' });
+    tile.append(el('div', { class: 'label' }, t.label));
+    if (t.spark) {
+      const sp = el('span', { class: 'spark' });
+      sp.append(sparkline(t.spark));
+      tile.append(sp);
+    }
+    tile.append(el('div', { class: 'value' }, t.value));
+    tile.append(el('div', { class: 'delta' }, t.delta || ''));
+    row.append(tile);
+  }
+}
+
+/* ---------- CA 面板 ---------- */
+function caShort(id) {
+  const ca = DATA.cas.find(c => c.id === id);
+  return ca && ca.subject ? ca.subject.split(',')[0].split('=')[1] : id.slice(0, 8);
+}
+function renderCAChart() {
+  const f = $('#ca-filter').value;
+  const legend = $('#ca-legend'); legend.textContent = '';
+  const chart = $('#ca-chart'); chart.textContent = '';
+  const rev = $('#ca-revocation'); rev.textContent = '';
+  if (f) {
+    // 单 CA:柱状图退化为 stat tiles(避免单柱图)
+    const ca = DATA.cas.find(c => c.id === f);
+    $('#ca-title').textContent = 'CA 详情 · ' + caShort(f);
+    const st = [
+      { label: '已发布证书', value: String(ca.certs) },
+      { label: '吊销记录', value: ca.revoked.length ? String(ca.revoked.length) : '0' },
+      { label: 'CRL 发布', value: ca.crl ? '有' : '无' },
+      { label: 'ARL 发布', value: ca.arl ? '有' : '无' },
+    ];
+    const box = el('div', { class: 'ca-detail-tiles' });
+    for (const s of st) {
+      const t = el('div', { class: 'tile' });
+      t.append(el('div', { class: 'label' }, s.label));
+      t.append(el('div', { class: 'value', style: 'font-size:20px' }, s.value));
+      box.append(t);
+    }
+    rev.append(box);
+  } else {
+    $('#ca-title').textContent = '证书发布 · 按 CA';
+    for (let i = 0; i < DATA.cas.length; i++) {
+      const ca = DATA.cas[i];
+      const item = el('div', { class: 'item' });
+      item.append(el('span', { class: 'swatch', style: `background:var(--series-${CA_SLOT[i]})` }));
+      item.append(el('span', {}, caShort(ca.id)));
+      legend.append(item);
+    }
+    const series = DATA.cas.map((ca, i) => ({
+      label: caShort(ca.id), value: ca.certs,
+      color: `var(--series-${CA_SLOT[i]})`, ca,
+    }));
+    chart.append(columnChart(series, { height: 250 }));
+  }
+  renderRevocation();
+}
+function renderRevocation() {
+  const f = $('#ca-filter').value;
+  const rev = $('#ca-revocation');
+  if (f) { rev.textContent = ''; return; }
+  const box = el('div');
+  const tbl = el('div');
+  for (const ca of DATA.cas) {
+    const row = el('div', { style: 'display:flex;gap:10px;align-items:center;margin-top:10px;font-size:12px' });
+    const sw = el('span', { class: 'swatch', style: `background:var(--series-${CA_SLOT[DATA.cas.indexOf(ca)]})` });
+    row.append(sw);
+    row.append(el('span', { style: 'color:var(--ink-1);font-weight:600' }, caShort(ca.id)));
+    let chip;
+    if (ca.crl || ca.arl) {
+      const l = ca.crl || ca.arl;
+      if (l.expired) chip = el('span', { class: 'badge serious' }, '⚠ 列表已过期');
+      else chip = el('span', { class: 'badge good' }, '✓ 已发布');
+      row.append(chip);
+      row.append(el('span', { class: 'meta', style: 'color:var(--muted)' },
+        '下次更新 ' + fmtTime(l.nextUpdate)));
+    } else {
+      chip = el('span', { class: 'badge warning' }, '! 未发布吊销列表');
+      row.append(chip);
+    }
+    if (ca.revoked.length) {
+      row.append(el('span', { class: 'badge critical' }, '✕ 吊销 ' + ca.revoked.length));
+    }
+    tbl.append(row);
+  }
+  box.append(el('div', { style: 'color:var(--muted);font-size:11px;margin-top:12px' },
+    '吊销列表发布状态(每 CA)'));
+  box.append(tbl);
+  rev.append(box);
+}
+
+/* ---------- 条目类型 / 操作 ---------- */
+function classData() {
+  const f = $('#ca-filter').value;
+  if (!f) return Object.entries(DATA.byClass).map(([k, v]) => ({ k, v }));
+  const counts = {};
+  const walk = n => {
+    for (const c of n.children || []) {
+      if (c.dn.includes(f + ',')) counts[c.class] = (counts[c.class] || 0) + 1;
+      walk(c);
+    }
+  };
+  walk(DATA.tree[0]);
+  return Object.entries(counts).map(([k, v]) => ({ k, v }));
+}
+function renderClassChart() {
+  const items = classData().map(({ k, v }) => ({
+    label: CATEGORY_LABEL[k] || k, value: v }));
+  items.sort((a, b) => a.value - b.value);
+  $('#class-chart').textContent = '';
+  $('#class-chart').append(hbarChart(items, { color: 'var(--series-1)', labelTop: 3 }));
+}
+function renderOpsChart() {
+  const ops = (DATA.monitor.ops || []).filter(o => o.name !== 'null')
+    .map(o => ({ label: o.name, value: o.completed || 0 }))
+    .sort((a, b) => a.value - b.value);
+  $('#ops-chart').textContent = '';
+  $('#ops-chart').append(hbarChart(ops, { color: 'var(--series-2)', labelTop: 2 }));
+}
+
+/* ---------- 目录树 ---------- */
+function revokedSet() {
+  const s = new Set();
+  for (const ca of DATA.cas) for (const r of ca.revoked) s.add(canonSerial(r));
+  return s;
+}
+function renderTree() {
+  const f = $('#ca-filter').value;
+  const legend = $('#tree-legend'); legend.textContent = '';
+  for (const [k, lab] of Object.entries(CATEGORY_LABEL)) {
+    if (k === 'other') continue;
+    const item = el('div', { class: 'item' });
+    item.append(el('span', { class: 'swatch', style: `background:${CATEGORY_COLOR[k]}` }));
+    item.append(el('span', {}, lab));
+    legend.append(item);
+  }
+  const box = $('#tree'); box.textContent = '';
+  const rev = revokedSet();
+  const caIds = new Set(DATA.cas.map(c => c.id));
+  const inScope = n => {
+    if (!f) return true;
+    if (n.dn.includes(f + ',')) return true;
+    if (n.dn === DATA.server.baseDN) return true;
+    if (n.dn === 'ou=userCertificates,' + DATA.server.baseDN) return true;
+    if (n.dn === 'ou=ARLDistributePoints,' + DATA.server.baseDN) return true;
+    if (n.dn === 'ou=CRLDistributePoints,' + DATA.server.baseDN) return true;
+    if (n.dn === 'ou=cACertificates,' + DATA.server.baseDN) return true;
+    // 该 CA 的日期子 OU 与证书条目
+    return false;
+  };
+  const render = (node, depth) => {
+    const rows = el('div');
+    for (const c of node.children || []) {
+      if (!inScope(c)) continue;
+      const row = el('div', { class: 'tree-row', tabindex: '0' });
+      row.style.paddingLeft = (8 + depth * 6) + 'px';
+      row.append(el('span', { class: 'dot', style: `background:${CATEGORY_COLOR[c.class] || 'var(--muted)'}` }));
+      const name = el('span', { class: 'name' + (c.certBytes || /^cn=[0-9A-F]+/.test(c.name) ? ' mono' : '') },
+        c.name.split(',')[0]);
+      row.append(name);
+      const serial = /^cn=([0-9A-F]+)/.exec(c.dn);
+      if (serial && rev.has(canonSerial(serial[1]))) {
+        row.append(el('span', { class: 'badge critical' }, '✕ 已吊销'));
+      }
+      if (c.certBytes > 0 || c.caCertBytes > 0) {
+        row.style.cursor = 'pointer';
+        row.addEventListener('click', () => openCertDialog({ dn: c.dn }));
+        row.addEventListener('keydown', e => {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openCertDialog({ dn: c.dn }); }
+        });
+      }
+      if (c.certBytes) row.append(el('span', { class: 'meta' }, '证书 ' + c.certBytes + ' B · 点击查看'));
+      if (c.caCertBytes) row.append(el('span', { class: 'meta' }, 'CA 证书 · 点击查看'));
+      if (c.crlBytes) row.append(el('span', { class: 'meta' }, '吊销列表 ' + c.crlBytes + ' B'));
+      row.append(el('span', { class: 'meta' }, c.created ? fmtTime(c.created).slice(0, 16) : ''));
+      row.addEventListener('pointermove', e => showTip(e, c.name, c.dn + '  ·  ' + (c.objectClass || []).join(', ')));
+      row.addEventListener('pointerleave', hideTip);
+      row.addEventListener('focus', e => showTip(e, c.name, c.dn));
+      row.addEventListener('blur', hideTip);
+      rows.append(row);
+      if (c.children.length) {
+        const sub = el('div', { class: 'tree-children' });
+        sub.append(render(c, depth + 1));
+        rows.append(sub);
+      }
+    }
+    return rows;
+  };
+  box.append(render(DATA.tree[0], 0));
+}
+
+/* ---------- 证书状态卡 ---------- */
+let certMode = 'file', certSerial = '';
+function renderCertCard(c, mode) {
+  const box = $('#cert-status'); box.textContent = '';
+  if (!c || (mode === 'file' && !c.available)) {
+    box.append(el('div', { class: 'sub' }, (c && c.error)
+      ? ('解析失败:' + c.error)
+      : '未找到证书文件(user_sign_cert_ldap_test_20260819160232.pem)'));
+    return;
+  }
+  if (c.error) {
+    const chip = el('div', { class: 'big-chip warning' });
+    chip.append(el('span', {}, '!'), el('span', {}, c.message || ('查询失败: ' + c.error)));
+    box.append(chip);
+    return;
+  }
+  const chip = el('div', { class: 'big-chip' });
+  if (c.revoked === true) {
+    chip.className += ' critical';
+    chip.append(el('span', {}, '✕'), el('span', {},
+      c.found ? '证书已吊销' : '已吊销(条目已不在目录,仍列于' + (c.revocationSource || '吊销列表') + ')'));
+  } else if (c.found === false) {
+    chip.className += ' warning';
+    chip.append(el('span', {}, '!'), el('span', {}, '目录中未找到该证书条目'));
+  } else if (c.validNow !== true) {
+    chip.className += ' serious';
+    chip.append(el('span', {}, '!'), el('span', {}, '证书已过期或未生效'));
+  } else {
+    chip.className += ' good';
+    chip.append(el('span', {}, '✓'), el('span', {}, '证书有效'));
+  }
+  box.append(chip);
+  let revoText = '—';
+  if (c.revocationKnown) {
+    if (c.revoked) revoText = '已吊销 ✕(列入' + c.revocationSource + ')';
+    else if (c.revocationListExpired) revoText = '未在吊销列表 ⚠(' + c.revocationSource + ' 已过期,仅供参考)';
+    else revoText = '未吊销 ✓(' + c.revocationSource + ' 已核对)';
+  } else if (c.found) {
+    revoText = '无法确定(签发 CA 未发布吊销列表)';
+  }
+  const rows = [];
+  if (c.found) {
+    rows.push(['使用者', c.subject], ['颁发者', c.issuer],
+      ['生效时间', fmtTime(c.notBefore)], ['到期时间', fmtTime(c.notAfter)],
+      ['剩余天数', String(c.daysLeft ?? '—')]);
+  }
+  rows.push(['序列号', c.serial, true], ['LDAP 条目', c.entryDN || '未找到', true]);
+  if (mode === 'file') {
+    rows.push(['已发布到 LDAP', c.published === true ? '是 ✓' : (c.published === false ? '否 ✕' : '—')],
+      ['内容一致(SHA256)', c.contentMatch === true ? '是 ✓' : (c.contentMatch === false ? '否 ✕' : '—')]);
+  } else if (c.found) {
+    rows.push(['条目创建', c.created ? fmtTime(c.created) : '—']);
+  }
+  if (c.found) {
+    rows.push(['CA 签名', c.signatureValid === true
+      ? '有效 ✓ (' + (c.caSubject || '') + ')'
+      : (c.signatureValid === false ? '无效 ✕'
+         : (c.signatureAlg ? '无法验证(算法 ' + c.signatureAlg + ')' : '未验证'))]);
+    rows.push(['吊销列表', c.revocationKnown
+      ? (c.revocationSource + ' · 下次更新 ' + fmtTime(c.revocationListNextUpdate)
+         + (c.revocationListExpired ? '(已过期)' : ''))
+      : '—']);
+  }
+  rows.push(['吊销状态', revoText]);
+  const facts = el('div', { class: 'facts' });
+  for (const [k, v, mono] of rows) {
+    facts.append(el('div', { class: 'k' }, k));
+    facts.append(el('div', { class: 'v' + (mono ? ' mono' : '') }, String(v)));
+  }
+  box.append(facts);
+  if (c.entryDN) {
+    const btns = el('div', { style: 'margin-top:12px' });
+    const b = el('button', {}, '查看证书详情');
+    b.addEventListener('click', () => openCertDialog({ dn: c.entryDN }));
+    btns.append(b);
+    box.append(btns);
+  }
+}
+async function queryCert() {
+  let s = $('#cert-serial').value.trim().toUpperCase();
+  if (s.startsWith('0X')) s = s.slice(2);
+  const box = $('#cert-status');
+  if (!/^[0-9A-F]{1,64}$/.test(s)) {
+    box.textContent = '';
+    const chip = el('div', { class: 'big-chip warning' });
+    chip.append(el('span', {}, '!'), el('span', {}, '序列号格式无效(应为 1-64 位十六进制)'));
+    box.append(chip);
+    return;
+  }
+  s = canonSerial(s);
+  certMode = 'serial'; certSerial = s;
+  box.classList.add('loading');
+  try {
+    const r = await fetch('/api/cert?serial=' + encodeURIComponent(s));
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    renderCertCard(await r.json(), 'serial');
+  } catch (e) {
+    box.textContent = '';
+    const chip = el('div', { class: 'big-chip serious' });
+    chip.append(el('span', {}, '!'), el('span', {}, '查询失败: ' + e.message));
+    box.append(chip);
+  } finally {
+    box.classList.remove('loading');
+  }
+}
+function renderCert() { renderCertCard(DATA.cert || {}, 'file'); }
+
+/* ---------- 证书详情弹窗(Windows 证书查看器式) ---------- */
+const KU_LABEL = { digital_signature: '数字签名', content_commitment: '内容承诺',
+  key_encipherment: '密钥加密', data_encipherment: '数据加密', key_agreement: '密钥协商',
+  key_cert_sign: '证书签名', crl_sign: 'CRL 签名', encipher_only: '仅加密', decipher_only: '仅解密' };
+const EKU_LABEL = { '1.3.6.1.5.5.7.3.1': '服务器身份验证', '1.3.6.1.5.5.7.3.2': '客户端身份验证',
+  '1.3.6.1.5.5.7.3.3': '代码签名', '1.3.6.1.5.5.7.3.4': '安全电子邮件', '1.3.6.1.5.5.7.3.8': '时间戳签名' };
+async function openCertDialog(key) {
+  const dlg = $('#cert-dialog');
+  dlg.textContent = '';
+  const box = el('div', { class: 'cert-dlg' });
+  box.append(el('div', { class: 'sub' }, '加载中…'));
+  dlg.append(box);
+  dlg.showModal();
+  try {
+    const q = key.dn !== undefined ? 'dn=' + encodeURIComponent(key.dn)
+                                   : 'serial=' + encodeURIComponent(key.serial);
+    const r = await fetch('/api/certinfo?' + q);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    renderCertDialog(await r.json(), box);
+  } catch (e) {
+    box.textContent = '';
+    const chip = el('div', { class: 'big-chip serious' });
+    chip.append(el('span', {}, '!'), el('span', {}, '加载失败: ' + e.message));
+    box.append(chip);
+  }
+}
+function renderCertDialog(info, box) {
+  box.textContent = '';
+  if (!info.found) {
+    box.append(el('div', { class: 'sub' }, '目录中未找到该证书内容'));
+    return;
+  }
+  const head = el('div', { style: 'display:flex;justify-content:space-between;gap:12px;align-items:flex-start' });
+  const t = el('div');
+  t.append(el('h3', {}, '证书 · ' + (info.subject || '')));
+  t.append(el('div', { class: 'sub' },
+    (info.source === 'cACertificates' ? 'CA 证书' : '用户证书') + ' · 有效期 '
+    + fmtTime(info.notBefore) + ' → ' + fmtTime(info.notAfter)));
+  head.append(t);
+  const chip = el('div', { class: 'big-chip' });
+  if (info.revoked === true) {
+    chip.className += ' critical'; chip.append(el('span', {}, '✕'), el('span', {}, '已吊销'));
+  } else if (info.validNow !== true) {
+    chip.className += ' serious'; chip.append(el('span', {}, '!'), el('span', {}, '已过期或未生效'));
+  } else {
+    chip.className += ' good'; chip.append(el('span', {}, '✓'), el('span', {}, '有效期内'));
+  }
+  const closeBtn = el('button', {}, '关闭');
+  closeBtn.addEventListener('click', () => $('#cert-dialog').close());
+  head.append(chip, closeBtn);
+  box.append(head);
+  const rows = [
+    ['颁发给', info.subject],
+    ['颁发者', info.issuer],
+    ['有效期自', fmtTime(info.notBefore)],
+    ['有效期至', fmtTime(info.notAfter) + '(剩 ' + info.daysLeft + ' 天)'],
+    ['序列号', info.serial, true],
+    ['序列号(十进制)', info.serialDec, true],
+    ['版本', 'V' + (info.version + 1)],
+    ['签名算法', info.signatureAlg],
+    ['公钥', info.keyAlg + (info.keyBits ? ' · ' + info.keyBits + ' 位' : '')],
+    ['SHA1 指纹', info.sha1, true],
+    ['SHA256 指纹', info.sha256, true],
+    ['目录条目', info.entryDN, true],
+  ];
+  const sec1 = el('div', { class: 'sec' });
+  sec1.append(el('div', { class: 'sec-title' }, '常规'));
+  const g = el('div', { class: 'grid2' });
+  for (const [k, v, mono] of rows) {
+    g.append(el('div', { class: 'k' }, k));
+    g.append(el('div', { class: 'v' + (mono ? ' mono' : '') }, String(v)));
+  }
+  sec1.append(g);
+  box.append(sec1);
+  const sec2 = el('div', { class: 'sec' });
+  sec2.append(el('div', { class: 'sec-title' }, '密钥与用途'));
+  const chips = [];
+  if (info.isCA) chips.push('基本约束:CA');
+  for (const k of info.keyUsage) chips.push(KU_LABEL[k] || k);
+  for (const e of info.extKeyUsage) chips.push(EKU_LABEL[e] || e);
+  for (const v of info.san) chips.push('SAN: ' + v);
+  if (!chips.length) chips.push('(无用法扩展)');
+  const chipRow = el('div');
+  for (const c of chips) chipRow.append(el('span', { class: 'ku-chip' }, c));
+  sec2.append(chipRow);
+  box.append(sec2);
+  if (info.revocationKnown) {
+    const sec3 = el('div', { class: 'sec' });
+    sec3.append(el('div', { class: 'sec-title' }, '吊销状态'));
+    const revoText = info.revoked
+      ? '已吊销 ✕(列入 ' + info.revocationSource + ')'
+      : '未吊销 ✓(' + info.revocationSource + ' 已核对'
+        + (info.revocationListExpired ? ',列表已过期仅供参考' : '') + ')';
+    sec3.append(el('div', { style: 'font-size:13px' }, revoText
+      + ' · 下次更新 ' + fmtTime(info.revocationListNextUpdate)));
+    box.append(sec3);
+  }
+  const foot = el('div', { style: 'margin-top:16px;display:flex;justify-content:flex-end' });
+  foot.append(el('a', { class: 'cert-dl', download: 'cert_' + info.serial + '.cer',
+    href: 'data:application/pkix-cert;base64,' + info.derB64 }, '下载证书(.cer)'));
+  box.append(foot);
+}
+$('#cert-dialog').addEventListener('click', e => {
+  if (e.target === $('#cert-dialog')) $('#cert-dialog').close();
+});
+
+/* ---------- 表视图 ---------- */
+function renderTable() {
+  const tbody = $('#entries-table tbody'); tbody.textContent = '';
+  const f = $('#ca-filter').value;
+  const flat = [];
+  const walk = n => { for (const c of n.children || []) { flat.push(c); walk(c); } };
+  walk(DATA.tree[0]);
+  for (const c of flat) {
+    if (f && !c.dn.includes('ou=' + f + ',')) continue;
+    const tr = el('tr');
+    tr.append(el('td', { class: 'dn' }, c.dn));
+    tr.append(el('td', {}, CATEGORY_LABEL[c.class] || c.class));
+    tr.append(el('td', {}, c.created ? fmtTime(c.created) : '—'));
+    tr.append(el('td', { class: 'num' }, c.certBytes ? String(c.certBytes) : '—'));
+    tbody.append(tr);
+  }
+}
+
+/* ---------- 渲染入口 ---------- */
+function renderAll() {
+  // 固定槽位:按 CA id 排序分配,颜色跟随实体而非排名
+  CA_SLOT.length = 0;
+  for (let i = 0; i < DATA.cas.length; i++) CA_SLOT.push(i + 1);
+  // 填充 CA 筛选下拉(保留当前选择)
+  const sel = $('#ca-filter'), cur = sel.value;
+  sel.textContent = '';
+  sel.append(el('option', { value: '' }, '全部'));
+  for (const ca of DATA.cas) {
+    sel.append(el('option', { value: ca.id }, caShort(ca.id)));
+  }
+  sel.value = DATA.cas.some(c => c.id === cur) ? cur : '';
+  renderKPI();
+  renderCAChart();
+  renderClassChart();
+  renderOpsChart();
+  renderTree();
+  if (certMode !== 'serial' || !certSerial) renderCert();
+  renderTable();
+  $('#last-update').textContent = '更新于 ' + new Date(DATA.ts * 1000).toLocaleTimeString('zh-CN', { hour12: false });
+  $('#target').textContent = DATA.server.host + ':389  (' + DATA.server.baseDN + ')';
+}
+
+async function load() {
+  const main = $('main');
+  main.classList.add('loading');
+  try {
+    const r = await fetch('/api/data');
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    DATA = await r.json();
+    renderAll();
+    $('#conn-state').textContent = '正常 · LDAP v' + (DATA.server.ldapVersion || [3])[0];
+    $('#conn-state').className = 'state';
+    if (certMode === 'serial' && certSerial) await queryCert();  // 序列号模式随自动刷新重新核对
+  } catch (e) {
+    $('#conn-state').textContent = '连接失败: ' + e.message;
+    $('#conn-state').className = 'state err';
+  } finally {
+    main.classList.remove('loading');
+  }
+}
+
+/* ---------- 事件 ---------- */
+$('#refresh-btn').addEventListener('click', load);
+$('#interval').addEventListener('change', e => {
+  if (timer) clearInterval(timer);
+  const s = Number(e.target.value);
+  if (s > 0) timer = setInterval(load, s * 1000);
+});
+$('#ca-filter').addEventListener('change', () => {
+  renderCAChart(); renderClassChart(); renderTree(); renderTable();
+});
+$('#cert-query-btn').addEventListener('click', queryCert);
+$('#cert-serial').addEventListener('keydown', e => { if (e.key === 'Enter') queryCert(); });
+$('#cert-example-btn').addEventListener('click', () => {
+  if (DATA && DATA.cert && DATA.cert.serial) {
+    $('#cert-serial').value = DATA.cert.serial;
+    queryCert();
+  }
+});
+function applyTheme(t) {
+  if (t) rootEl.dataset.theme = t; else delete rootEl.dataset.theme;
+  $('#theme-btn').textContent = rootEl.dataset.theme === 'dark' ? '亮色' : '暗色';
+}
+$('#theme-btn').addEventListener('click', () => {
+  applyTheme(rootEl.dataset.theme === 'dark' ? 'light' : 'dark');
+  try { localStorage.setItem('viz-theme', rootEl.dataset.theme || ''); } catch (e) {}
+});
+try {
+  const saved = localStorage.getItem('viz-theme');
+  if (saved === 'dark') applyTheme('dark');
+} catch (e) {}
+
+/* ---------- 启动 ---------- */
+load();
+</script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# CA 系统导出包(可能含私钥,严禁提交)
+dual_cert*/
+*.zip
+
+# 系统杂项
+.DS_Store
+Thumbs.db
